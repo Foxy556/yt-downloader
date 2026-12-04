@@ -1,0 +1,49 @@
+# Ambiente virtual
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Build (PyInstaller)
+build/
+dist/
+
+# Dados locais do app
+downloads/
+settings.json
+test_env/
+
+# Cookies de sessão (credenciais!) e arquivos temporários de download
+cookies.txt
+cookies*.txt
+*.part
+*.part-Frag*
+
+# Mídia baixada
+*.mp3
+*.mp4
+*.webm
+
+# Toolchain local de build (Flutter SDK, JDK, Android SDK)
+.toolchain/
+
+# Flutter / Android
+mobile/.dart_tool/
+mobile/build/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/.packages
+mobile/pubspec.lock.bak
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/debug/
+mobile/android/app/profile/
+mobile/android/app/release/
+*.iml
+
+# Editores
+.vscode/
+.idea/
