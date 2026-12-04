@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 
+import 'intro.dart';
 import 'pages/download_page.dart';
 import 'pages/history_page.dart';
 import 'pages/theme_sheet.dart';
@@ -31,7 +32,7 @@ class YtDownloaderApp extends StatelessWidget {
         theme: theme.themeFor(Brightness.light),
         darkTheme: theme.themeFor(Brightness.dark),
         themeMode: theme.themeMode,
-        home: HomeShell(store: store, theme: theme),
+        home: IntroGate(child: HomeShell(store: store, theme: theme)),
       ),
     );
   }

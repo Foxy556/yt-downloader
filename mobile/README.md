@@ -64,6 +64,8 @@ Na primeira conexão, aceite o aviso "Permitir depuração USB" na tela do table
   na fila, baixando um por um (com *Limpar* para esvaziar a fila)
 - Fila para baixar vários links em sequência, com status por item
 - Histórico local com busca, abrir, compartilhar e remover
+- **Introdução animada** ao abrir: toca *Flower In A Hurricane* em volume baixo e entra com uma
+  animação no primeiro drop (0:33); tem botão *Pular introdução* e não bloqueia sem internet
 - Menu **Tema** (ícone de paleta): aparência **Sistema / Claro / Escuro** e 6 **cores de destaque**
 - **Atualização automática** via GitHub Releases (ver abaixo)
 

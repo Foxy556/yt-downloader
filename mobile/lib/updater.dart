@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 /// Versão atual do app Android (sincronize com `pubspec.yaml` e tags do GitHub).
-const appVersion = '1.4.0';
+const appVersion = '1.5.0';
 
 /// Repositório no GitHub ("usuario/repositorio"). Deixe vazio para desativar.
 const githubRepo = 'Foxy556/yt-downloader';

@@ -33,7 +33,7 @@ from yt_dlp.utils import sanitize_filename
 
 APP_NAME = "YouTube Downloader Pro"
 APP_ID = "YouTubeDownloaderPro"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 # Repositório usado para buscar atualizações (formato "usuario/repositorio").
 # Deixe vazio para desativar a verificação automática.
