@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'downloader.dart';
+import 'models.dart';
 
 /// Música da introdução (YouTube Music).
 const introVideoId = 'JWxoRY7AFSw';
@@ -45,8 +48,10 @@ class _IntroGateState extends State<IntroGate> with TickerProviderStateMixin {
 
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<PlayerState>? _stateSub;
+  StreamSubscription<PlaybackEvent>? _eventSub;
   Timer? _skipTimer;
   Timer? _fallbackTimer;
+  Timer? _dropTimer;
 
   bool _showSkip = false;
   bool _dropped = false;
@@ -67,8 +72,10 @@ class _IntroGateState extends State<IntroGate> with TickerProviderStateMixin {
   void dispose() {
     _skipTimer?.cancel();
     _fallbackTimer?.cancel();
+    _dropTimer?.cancel();
     _positionSub?.cancel();
     _stateSub?.cancel();
+    _eventSub?.cancel();
     _pulse.dispose();
     _burst.dispose();
     _player.dispose();
@@ -79,30 +86,68 @@ class _IntroGateState extends State<IntroGate> with TickerProviderStateMixin {
 
   Future<void> _start() async {
     // Se o áudio não resolver rápido, o app abre normalmente.
-    _fallbackTimer = Timer(const Duration(seconds: 9), () {
+    _fallbackTimer = Timer(const Duration(seconds: 45), () {
       if (!_dropped) _release();
     });
 
     try {
-      final url = await _service.audioStreamUrl(introVideoId);
-      await _player.setUrl(url);
+      final file = await _introAudioFile();
+      await _player.setFilePath(file.path);
       if (_closed) return;
       await _player.setVolume(introVolume);
-      await _player.play();
+
+      // O áudio começou: a introdução segue até o drop.
+      _fallbackTimer?.cancel();
+      _dropTimer = Timer(introDropAt, _triggerDrop);
       _listen();
-    } catch (_) {
+
+      // `play()` só completa quando a música termina — não pode ser aguardado.
+      unawaited(_player.play());
+    } catch (error) {
       // Sem rede ou faixa indisponível: entra direto no app.
       _release();
     }
   }
 
+  /// Baixa a música uma única vez e reutiliza o arquivo nas próximas aberturas.
+  Future<File> _introAudioFile() async {
+    final base = await getApplicationSupportDirectory();
+    final dir = Directory('${base.path}/intro');
+    await dir.create(recursive: true);
+    final cached = File('${dir.path}/intro-$introVideoId.m4a');
+    if (await cached.exists() && await cached.length() > 200000) return cached;
+
+    final result = await _service
+        .download(
+          url: 'https://www.youtube.com/watch?v=$introVideoId',
+          audioOnly: true,
+          outDir: dir.path,
+          onProgress: (_) {},
+          token: CancelToken(),
+        )
+        .timeout(const Duration(seconds: 40));
+    final file = File(result.path);
+    if (!await file.exists() || await file.length() < 200000) {
+      throw const DownloadUnsupported('Música da introdução indisponível.');
+    }
+    return file;
+  }
+
   void _listen() {
+    // Rede de segurança: se a posição passar do drop (timer atrasado), dispara.
     _positionSub = _player.positionStream.listen((position) {
       if (!_dropped && position >= introDropAt) _triggerDrop();
     });
     _stateSub = _player.playerStateStream.listen((state) {
       if (state.processingState == ProcessingState.completed) _triggerDrop();
     });
+    _eventSub = _player.playbackEventStream.listen(
+      (_) {},
+      onError: (Object error) {
+        debugPrint('[intro] erro no player: $error');
+        _triggerDrop();
+      },
+    );
   }
 
   void _onBurstTick() {
@@ -117,6 +162,8 @@ class _IntroGateState extends State<IntroGate> with TickerProviderStateMixin {
 
   void _triggerDrop() {
     if (_dropped || _closed) return;
+    _dropTimer?.cancel();
+    debugPrint('[intro] drop disparado');
     setState(() => _dropped = true);
     _burst.forward(from: 0).whenComplete(() {
       if (!_closed) _release();
@@ -125,6 +172,8 @@ class _IntroGateState extends State<IntroGate> with TickerProviderStateMixin {
 
   void _release() {
     if (_released) return;
+    _dropTimer?.cancel();
+    debugPrint('[intro] app liberado');
     setState(() {
       _released = true;
       _showSkip = false;
@@ -171,94 +220,100 @@ class _IntroGateState extends State<IntroGate> with TickerProviderStateMixin {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    return Scaffold(
-      backgroundColor: const Color(0xFF0B0E13),
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Fundo com brilho da cor de destaque.
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: const Alignment(0, -0.15),
-                radius: 1.1,
-                colors: [
-                  scheme.primary.withValues(alpha: 0.30),
-                  const Color(0xFF0B0E13),
-                ],
+    return ColoredBox(
+      color: const Color(0xFF0B0E13),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Fundo com brilho da cor de destaque.
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: const Color(0xFF0B0E13),
+                gradient: RadialGradient(
+                  center: const Alignment(0, -0.12),
+                  radius: 0.62,
+                  colors: [
+                    scheme.primary.withValues(alpha: 0.55),
+                    scheme.primary.withValues(alpha: 0.08),
+                    const Color(0xFF0B0E13),
+                  ],
+                  stops: const [0.0, 0.55, 1.0],
+                ),
               ),
             ),
-          ),
-          // Anéis pulsando devagar.
-          AnimatedBuilder(
-            animation: _pulse,
-            builder: (context, _) => CustomPaint(
-              painter: _RingsPainter(
-                progress: _pulse.value,
-                color: scheme.primary,
-                intense: _dropped,
-              ),
-            ),
-          ),
-          // Explosão do drop.
-          if (_dropped)
+            // Anéis pulsando devagar.
             AnimatedBuilder(
-              animation: _burst,
+              animation: _pulse,
               builder: (context, _) => CustomPaint(
-                painter: _BurstPainter(
-                  progress: _burst.value,
+                painter: _RingsPainter(
+                  progress: _pulse.value,
                   color: scheme.primary,
+                  intense: _dropped,
                 ),
               ),
             ),
-          SafeArea(
-            child: Column(
-              children: [
-                const Spacer(),
-                AnimatedBuilder(
-                  animation: _burst,
-                  builder: (context, _) => _AnimatedLogo(
-                    dropProgress: _burst.value,
-                    dropped: _dropped,
+            // Explosão do drop.
+            if (_dropped)
+              AnimatedBuilder(
+                animation: _burst,
+                builder: (context, _) => CustomPaint(
+                  painter: _BurstPainter(
+                    progress: _burst.value,
+                    color: scheme.primary,
                   ),
                 ),
-                const SizedBox(height: 26),
-                Text(
-                  'YT Downloader',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.92),
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.6,
+              ),
+            SafeArea(
+              child: Column(
+                children: [
+                  const Spacer(),
+                  AnimatedBuilder(
+                    animation: _burst,
+                    builder: (context, _) => _AnimatedLogo(
+                      dropProgress: _burst.value,
+                      dropped: _dropped,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  introSongTitle,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.45),
+                  const SizedBox(height: 26),
+                  Text(
+                    'YT Downloader',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: Colors.white.withValues(alpha: 0.92),
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.6,
+                    ),
                   ),
-                ),
-                const Spacer(),
-                SizedBox(
-                  height: 56,
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 350),
-                    opacity: _showSkip ? 1 : 0,
-                    child: TextButton(
-                      onPressed: _showSkip ? _skip : null,
-                      child: Text(
-                        'Pular introdução',
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.65),
+                  const SizedBox(height: 6),
+                  Text(
+                    introSongTitle,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: Colors.white.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  const Spacer(),
+                  SizedBox(
+                    height: 56,
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 350),
+                      opacity: _showSkip ? 1 : 0,
+                      child: TextButton(
+                        onPressed: _showSkip ? _skip : null,
+                        child: Text(
+                          'Pular introdução',
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.65),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -274,7 +329,9 @@ class _AnimatedLogo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final scale = dropped ? 1 + Curves.elasticOut.transform(dropProgress) * 0.35 : 1.0;
+    final scale = dropped
+        ? 1 + Curves.elasticOut.transform(dropProgress) * 0.35
+        : 1.0;
 
     return Transform.scale(
       scale: scale,

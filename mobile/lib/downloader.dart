@@ -106,26 +106,6 @@ class DownloaderService {
     }
   }
 
-  /// URL direta da melhor faixa de áudio (M4A) de um vídeo.
-  ///
-  /// Usada pela introdução animada, que toca uma música sem baixar nada.
-  Future<String> audioStreamUrl(String videoId) async {
-    final yt = YoutubeExplode();
-    try {
-      final manifest = await _fetchManifest(yt, VideoId(videoId), audioOnly: true);
-      final audio = manifest.audioOnly.toList();
-      if (audio.isEmpty) {
-        throw const DownloadUnsupported('Nenhuma faixa de áudio disponível.');
-      }
-      final mp4 = audio.where((s) => s.container == StreamContainer.mp4).toList();
-      final pool = mp4.isNotEmpty ? mp4 : audio;
-      pool.sort((a, b) => a.size.totalBytes.compareTo(b.size.totalBytes));
-      return pool.last.url.toString();
-    } finally {
-      yt.close();
-    }
-  }
-
   /// Título e quantidade de vídeos de uma playlist (sem listar todos).
   Future<({String title, int count})> fetchPlaylistInfo(String url) async {
     final yt = YoutubeExplode();
