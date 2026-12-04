@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
@@ -50,6 +51,14 @@ const _visionOsClient = YoutubeApiClient(
   'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
 );
 
+/// Entrada de playlist (id do vídeo + título).
+class _PlaylistEntry {
+  const _PlaylistEntry(this.videoId, this.title);
+
+  final String videoId;
+  final String title;
+}
+
 /// Resultado de um download concluído.
 class DownloadResult {
   const DownloadResult({
@@ -97,19 +106,266 @@ class DownloaderService {
     }
   }
 
-  /// Busca título e vídeos de uma playlist do YouTube.
-  Future<({String title, List<QueueItem> items})> fetchPlaylistVideos(String url) async {
+  /// Título e quantidade de vídeos de uma playlist (sem listar todos).
+  Future<({String title, int count})> fetchPlaylistInfo(String url) async {
     final yt = YoutubeExplode();
     try {
       final playlist = await yt.playlists.get(url);
-      final videos = await yt.playlists.getVideos(playlist.id).toList();
-      final items = videos
-          .map((v) => QueueItem(v.url, title: v.title))
-          .toList();
-      return (title: playlist.title, items: items);
+      return (title: playlist.title, count: playlist.videoCount ?? 0);
     } finally {
       yt.close();
     }
+  }
+
+  /// Vídeos de uma playlist, na ordem do YouTube.
+  ///
+  /// O `youtube_explode_dart` 3.1.0 devolve lista vazia (os itens da página
+  /// chegam sem `channelId` e o pacote os descarta), então a listagem é feita
+  /// aqui: lê o `ytInitialData` da página e pagina pelo `browse` do YouTube.
+  Future<({String title, List<QueueItem> items})> fetchPlaylistVideos(String url) async {
+    final playlistId =
+        RegExp(r'[?&]list=([A-Za-z0-9_-]+)').firstMatch(url)?.group(1);
+    if (playlistId == null) {
+      throw const DownloadUnsupported('Informe o link de uma playlist do YouTube.');
+    }
+
+    final entries = await _listPlaylistVideos(playlistId);
+    if (entries.isEmpty) {
+      return (title: '', items: const <QueueItem>[]);
+    }
+
+    var title = '';
+    try {
+      title = (await fetchPlaylistInfo(url)).title;
+    } catch (_) {
+      // sem o título, a tela usa a contagem
+    }
+
+    return (
+      title: title,
+      items: entries
+          .map(
+            (entry) => QueueItem(
+              'https://www.youtube.com/watch?v=${entry.videoId}',
+              title: entry.title.isEmpty ? null : entry.title,
+            ),
+          )
+          .toList(),
+    );
+  }
+
+  static const _browserUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+
+  Future<List<_PlaylistEntry>> _listPlaylistVideos(String playlistId) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final pageUrl = Uri.parse(
+        'https://www.youtube.com/playlist?list=$playlistId&hl=pt&gl=BR',
+      );
+      final page = await _httpGet(client, pageUrl);
+      final data = _extractJsonAfter(page, 'ytInitialData');
+      if (data == null) return const [];
+
+      final apiKey =
+          RegExp(r'"INNERTUBE_API_KEY":"([^"]+)"').firstMatch(page)?.group(1);
+      final clientVersion =
+          RegExp(r'"INNERTUBE_CLIENT_VERSION":"([^"]+)"').firstMatch(page)?.group(1) ??
+              '2.20240101.00.00';
+
+      final entries = <_PlaylistEntry>[];
+      final seen = <String>{};
+      _collectPlaylistEntries(data, entries, seen);
+      var token = _firstContinuation(data);
+
+      var guard = 0;
+      while (token != null && apiKey != null && guard++ < 40) {
+        final body = jsonEncode({
+          'context': {
+            'client': {
+              'clientName': 'WEB',
+              'clientVersion': clientVersion,
+              'hl': 'pt',
+              'gl': 'BR',
+            },
+          },
+          'continuation': token,
+        });
+        final chunk = await _httpPostJson(
+          client,
+          Uri.parse('https://www.youtube.com/youtubei/v1/browse?key=$apiKey&prettyPrint=false'),
+          body,
+        );
+        if (chunk == null) break;
+        final before = entries.length;
+        _collectPlaylistEntries(chunk, entries, seen);
+        token = _firstContinuation(chunk);
+        if (entries.length == before && token == null) break;
+      }
+
+      return entries;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<String> _httpGet(HttpClient client, Uri url) async {
+    final request = await client.getUrl(url);
+    request.headers.set(HttpHeaders.userAgentHeader, _browserUserAgent);
+    request.headers.set(HttpHeaders.acceptLanguageHeader, 'pt-BR,pt;q=0.9,en;q=0.8');
+    final response = await request.close();
+    if (response.statusCode != 200) {
+      throw DownloadUnsupported('O YouTube respondeu HTTP ${response.statusCode}.');
+    }
+    return response.transform(utf8.decoder).join();
+  }
+
+  Future<Map<String, dynamic>?> _httpPostJson(
+    HttpClient client,
+    Uri url,
+    String body,
+  ) async {
+    try {
+      final request = await client.postUrl(url);
+      request.headers.set(HttpHeaders.userAgentHeader, _browserUserAgent);
+      request.headers.contentType = ContentType.json;
+      request.write(body);
+      final response = await request.close();
+      if (response.statusCode != 200) return null;
+      final text = await response.transform(utf8.decoder).join();
+      final json = jsonDecode(text);
+      return json is Map<String, dynamic> ? json : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Extrai o objeto JSON que começa depois de `marker` (ex.: `ytInitialData`).
+  Map<String, dynamic>? _extractJsonAfter(String html, String marker) {
+    final markerAt = html.indexOf(marker);
+    if (markerAt < 0) return null;
+    final start = html.indexOf('{', markerAt);
+    if (start < 0) return null;
+
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    for (var i = start; i < html.length; i++) {
+      final ch = html[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == r'\') {
+          escaped = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch == '"') {
+        inString = true;
+      } else if (ch == '{') {
+        depth++;
+      } else if (ch == '}') {
+        depth--;
+        if (depth == 0) {
+          try {
+            final decoded = jsonDecode(html.substring(start, i + 1));
+            return decoded is Map<String, dynamic> ? decoded : null;
+          } catch (_) {
+            return null;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  void _collectPlaylistEntries(
+    Object? node,
+    List<_PlaylistEntry> out,
+    Set<String> seen,
+  ) {
+    if (node is Map) {
+      final renderer = node['playlistVideoRenderer'];
+      if (renderer is Map) {
+        final id = renderer['videoId'];
+        if (id is String && id.length == 11 && seen.add(id)) {
+          out.add(_PlaylistEntry(id, _rendererTitle(renderer)));
+        }
+      }
+      // Marcação nova do YouTube (2024+): um “card” por vídeo da playlist.
+      final lockup = node['lockupViewModel'];
+      if (lockup is Map) {
+        final id = lockup['contentId'];
+        final type = lockup['contentType'];
+        final isVideo = type == null || type == 'LOCKUP_CONTENT_TYPE_VIDEO';
+        if (isVideo && id is String && id.length == 11 && seen.add(id)) {
+          out.add(_PlaylistEntry(id, _lockupTitle(lockup)));
+        }
+      }
+      for (final value in node.values) {
+        _collectPlaylistEntries(value, out, seen);
+      }
+    } else if (node is List) {
+      for (final value in node) {
+        _collectPlaylistEntries(value, out, seen);
+      }
+    }
+  }
+
+  String _rendererTitle(Map renderer) {
+    final title = renderer['title'];
+    if (title is Map) {
+      final runs = title['runs'];
+      if (runs is List && runs.isNotEmpty && runs.first is Map) {
+        final text = (runs.first as Map)['text'];
+        if (text is String) return text;
+      }
+      final simple = title['simpleText'];
+      if (simple is String) return simple;
+    }
+    return '';
+  }
+
+  String _lockupTitle(Map lockup) {
+    final metadata = lockup['metadata'];
+    if (metadata is Map) {
+      final view = metadata['lockupMetadataViewModel'];
+      if (view is Map) {
+        final title = view['title'];
+        if (title is Map) {
+          final content = title['content'];
+          if (content is String) return content;
+        }
+      }
+    }
+    return '';
+  }
+
+  /// Token da última continuação encontrada na resposta do YouTube.
+  String? _firstContinuation(Object? node) {
+    String? found;
+    void walk(Object? current) {
+      if (current is Map) {
+        final command = current['continuationCommand'];
+        if (command is Map) {
+          final token = command['token'];
+          if (token is String && token.isNotEmpty) found = token;
+        }
+        for (final value in current.values) {
+          walk(value);
+        }
+      } else if (current is List) {
+        for (final value in current) {
+          walk(value);
+        }
+      }
+    }
+
+    walk(node);
+    return found;
   }
 
   /// Baixa a melhor faixa possível para o formato pedido.

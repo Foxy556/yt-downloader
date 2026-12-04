@@ -60,6 +60,8 @@ Na primeira conexão, aceite o aviso "Permitir depuração USB" na tela do table
 - Analisar o link antes de baixar (título, canal, duração, miniatura)
 - Barra de progresso com porcentagem, velocidade e tamanho
 - Cancelar download em andamento
+- **Playlist**: cole o link da playlist, escolha **MP4** ou **M4A** e o app joga todos os vídeos
+  na fila, baixando um por um (com *Limpar* para esvaziar a fila)
 - Fila para baixar vários links em sequência, com status por item
 - Histórico local com busca, abrir, compartilhar e remover
 - Menu **Tema** (ícone de paleta): aparência **Sistema / Claro / Escuro** e 6 **cores de destaque**

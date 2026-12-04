@@ -23,6 +23,7 @@ class _DownloadPageState extends State<DownloadPage> {
   final List<QueueItem> _queue = [];
 
   MediaInfo? _info;
+  ({String title, int count})? _playlist;
   bool _analyzing = false;
   bool _downloading = false;
   bool _queueRunning = false;
@@ -60,8 +61,15 @@ class _DownloadPageState extends State<DownloadPage> {
     setState(() {
       _analyzing = true;
       _info = null;
+      _playlist = null;
     });
     try {
+      if (isPlaylistUrl(url)) {
+        final playlist = await _service.fetchPlaylistInfo(url);
+        if (!mounted) return;
+        setState(() => _playlist = playlist);
+        return;
+      }
       final info = await _service.fetchInfo(url);
       if (!mounted) return;
       setState(() => _info = info);
@@ -145,14 +153,22 @@ class _DownloadPageState extends State<DownloadPage> {
 
   Future<void> _loadPlaylistToQueue(String url) async {
     setState(() => _analyzing = true);
+    ({String title, List<QueueItem> items}) data;
     try {
-      final data = await _service.fetchPlaylistVideos(url);
-      if (!mounted) return;
-      if (data.items.isEmpty) {
-        _snack('Nenhum vídeo encontrado nesta playlist.');
-        return;
-      }
+      data = await _service.fetchPlaylistVideos(url);
+    } catch (error) {
+      if (mounted) _snack('Erro na playlist: ${_friendly(error)}');
+      return;
+    } finally {
+      if (mounted) setState(() => _analyzing = false);
+    }
+    if (!mounted) return;
+    if (data.items.isEmpty) {
+      _snack('Nenhum vídeo encontrado nesta playlist.');
+      return;
+    }
 
+    try {
       var chosenAudioOnly = _audioOnly;
       final confirmed = await showDialog<bool>(
         context: context,
@@ -186,18 +202,24 @@ class _DownloadPageState extends State<DownloadPage> {
 
       if (confirmed != true || !mounted) return;
       await widget.store.saveSettings(audioOnly: chosenAudioOnly, maxHeight: _maxHeight);
+
+      var added = 0;
       setState(() {
         for (final item in data.items) {
           if (!_queue.any((q) => q.url == item.url)) {
             _queue.add(item);
+            added++;
           }
         }
       });
+      if (added == 0) {
+        _snack('Esses vídeos já estão na fila.');
+        return;
+      }
+      _snack('$added vídeo(s) adicionados à fila — ${chosenAudioOnly ? 'M4A' : 'MP4'}.');
       await _runQueue();
     } catch (error) {
       if (mounted) _snack('Erro na playlist: ${_friendly(error)}');
-    } finally {
-      if (mounted) setState(() => _analyzing = false);
     }
   }
 
@@ -305,6 +327,10 @@ class _DownloadPageState extends State<DownloadPage> {
           const SizedBox(height: 12),
           _buildInfoCard(theme, _info!),
         ],
+        if (_playlist != null) ...[
+          const SizedBox(height: 12),
+          _buildPlaylistCard(theme, _playlist!),
+        ],
         const SizedBox(height: 12),
         _buildOptionsCard(theme),
         const SizedBox(height: 12),
@@ -369,6 +395,40 @@ class _DownloadPageState extends State<DownloadPage> {
                 ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlaylistCard(ThemeData theme, ({String title, int count}) playlist) {
+    return SectionCard(
+      title: 'Playlist',
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.playlist_play, size: 32, color: theme.colorScheme.primary),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  playlist.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  playlist.count > 0
+                      ? '${playlist.count} vídeo(s). Toque em Baixar agora para escolher MP4 ou M4A e enfileirar todos.'
+                      : 'Toque em Baixar agora para escolher MP4 ou M4A e enfileirar os vídeos.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -561,9 +621,18 @@ class _DownloadPageState extends State<DownloadPage> {
       title: 'Fila (${_queue.length})',
       trailing: _busy
           ? null
-          : TextButton(
-              onPressed: _runQueue,
-              child: const Text('Baixar fila'),
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: () => setState(_queue.clear),
+                  child: const Text('Limpar'),
+                ),
+                TextButton(
+                  onPressed: _runQueue,
+                  child: const Text('Baixar fila'),
+                ),
+              ],
             ),
       child: Column(
         children: [
