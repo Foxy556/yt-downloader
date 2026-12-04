@@ -1,42 +1,47 @@
 import 'package:flutter/material.dart';
+import 'package:open_filex/open_filex.dart';
 
 import 'pages/download_page.dart';
 import 'pages/history_page.dart';
+import 'pages/theme_sheet.dart';
 import 'storage.dart';
+import 'theme.dart';
 import 'updater.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final store = await AppStore.load();
-  runApp(YtDownloaderApp(store: store));
+  final theme = await ThemeController.load();
+  runApp(YtDownloaderApp(store: store, theme: theme));
 }
 
 class YtDownloaderApp extends StatelessWidget {
-  const YtDownloaderApp({super.key, required this.store});
+  const YtDownloaderApp({super.key, required this.store, required this.theme});
 
   final AppStore store;
+  final ThemeController theme;
 
   @override
   Widget build(BuildContext context) {
-    const seed = Color(0xFFE03131);
-    return MaterialApp(
-      title: 'YT Downloader',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: seed, useMaterial3: true),
-      darkTheme: ThemeData(
-        colorSchemeSeed: seed,
-        useMaterial3: true,
-        brightness: Brightness.dark,
+    return AnimatedBuilder(
+      animation: theme,
+      builder: (context, _) => MaterialApp(
+        title: 'YT Downloader',
+        debugShowCheckedModeBanner: false,
+        theme: theme.themeFor(Brightness.light),
+        darkTheme: theme.themeFor(Brightness.dark),
+        themeMode: theme.themeMode,
+        home: HomeShell(store: store, theme: theme),
       ),
-      home: HomeShell(store: store),
     );
   }
 }
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key, required this.store});
+  const HomeShell({super.key, required this.store, required this.theme});
 
   final AppStore store;
+  final ThemeController theme;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -51,12 +56,17 @@ class _HomeShellState extends State<HomeShell> {
     _checkUpdate(silent: true);
   }
 
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _checkUpdate({required bool silent}) async {
     if (githubRepo.trim().isEmpty) {
-      if (!silent && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Configure githubRepo em updater.dart para ativar atualizações.')),
-        );
+      if (!silent) {
+        _toast('Configure githubRepo em updater.dart para ativar atualizações.');
       }
       return;
     }
@@ -64,32 +74,111 @@ class _HomeShellState extends State<HomeShell> {
       final info = await checkForMobileUpdate();
       if (!mounted) return;
       if (info == null) {
-        if (!silent) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Você já está na versão mais recente (v$appVersion).')),
-          );
-        }
+        if (!silent) _toast('Você já está na versão mais recente (v$appVersion).');
         return;
       }
       final install = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+          icon: const Icon(Icons.system_update_outlined),
           title: Text('Atualização v${info.version}'),
-          content: Text(info.notes.isEmpty ? 'Nova versão disponível no GitHub.' : info.notes),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('Instalada: v$appVersion   →   Nova: v${info.version}'),
+                const SizedBox(height: 12),
+                Text(info.notes.isEmpty
+                    ? 'Nova versão disponível no GitHub.'
+                    : info.notes),
+              ],
+            ),
+          ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Depois')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Baixar APK')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Depois'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Baixar APK'),
+            ),
           ],
         ),
       );
       if (install == true && info.apkUrl != null) {
-        await downloadAndInstallApk(
-          info.apkUrl!,
-          '${widget.store.downloadDir}/${info.apkName ?? "update.apk"}',
-        );
+        await _downloadAndInstall(info);
       }
+    } on UpdateError catch (e) {
+      if (!silent) _toast(e.message);
     } catch (_) {
-      // ignora em checagem silenciosa
+      // Checagem silenciosa: ignora falhas de rede.
+    }
+  }
+
+  Future<void> _downloadAndInstall(MobileReleaseInfo info) async {
+    final name = info.apkName ?? 'yt-downloader-${info.version}.apk';
+    final target = '${widget.store.downloadDir}/$name';
+    final progress = ValueNotifier<double?>(null);
+    var dialogOpen = true;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: Text('Baixando v${info.version}'),
+          content: ValueListenableBuilder<double?>(
+            valueListenable: progress,
+            builder: (_, value, child) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('O instalador abrirá ao terminar.'),
+                const SizedBox(height: 16),
+                LinearProgressIndicator(value: value),
+                const SizedBox(height: 8),
+                Text(
+                  value == null
+                      ? 'Aguarde…'
+                      : '${(value * 100).toStringAsFixed(0)}%',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    try {
+      final file = await downloadApk(
+        info.apkUrl!,
+        target,
+        onProgress: (value) => progress.value = value,
+      );
+      if (dialogOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        dialogOpen = false;
+      }
+      final result = await OpenFilex.open(file.path);
+      if (result.type != ResultType.done) {
+        _toast('Não foi possível abrir o instalador: ${result.message}');
+      }
+    } on UpdateError catch (e) {
+      if (dialogOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        dialogOpen = false;
+      }
+      _toast(e.message);
+    } catch (e) {
+      if (dialogOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        dialogOpen = false;
+      }
+      _toast('Falha ao atualizar: $e');
     }
   }
 
@@ -107,6 +196,11 @@ class _HomeShellState extends State<HomeShell> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Tema',
+            icon: const Icon(Icons.palette_outlined),
+            onPressed: () => showThemeSheet(context, widget.theme),
+          ),
           IconButton(
             tooltip: 'Verificar atualizações',
             icon: const Icon(Icons.system_update_outlined),

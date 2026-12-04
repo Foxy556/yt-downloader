@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Necessária para baixar do YouTube (o template do Flutter só declara em debug) -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Necessária para abrir o instalador do APK de atualização -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application
         android:label="YT Downloader"
         android:name="${applicationName}"

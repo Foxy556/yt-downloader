@@ -1,13 +1,21 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:open_filex/open_filex.dart';
-
 /// Versão atual do app Android (sincronize com `pubspec.yaml` e tags do GitHub).
-const appVersion = '1.0.0';
+const appVersion = '1.2.0';
 
 /// Repositório no GitHub ("usuario/repositorio"). Deixe vazio para desativar.
-const githubRepo = '';
+const githubRepo = 'Foxy556/yt-downloader';
+
+/// Erro legível para mostrar ao usuário quando a atualização falha.
+class UpdateError implements Exception {
+  const UpdateError(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
 
 class MobileReleaseInfo {
   const MobileReleaseInfo({
@@ -52,7 +60,15 @@ Future<MobileReleaseInfo?> checkForMobileUpdate() async {
     req.headers.set(HttpHeaders.userAgentHeader, 'YTDownloaderMobile-Updater');
     req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
     final res = await req.close();
-    if (res.statusCode != 200) return null;
+
+    // 404 = repositório sem nenhuma release publicada ainda.
+    if (res.statusCode == 404) return null;
+    if (res.statusCode == 403) {
+      throw const UpdateError('Limite de consultas ao GitHub atingido. Tente mais tarde.');
+    }
+    if (res.statusCode != 200) {
+      throw UpdateError('O GitHub respondeu HTTP ${res.statusCode}.');
+    }
 
     final body = await res.transform(utf8.decoder).join();
     final data = jsonDecode(body) as Map<String, dynamic>;
@@ -82,20 +98,43 @@ Future<MobileReleaseInfo?> checkForMobileUpdate() async {
   }
 }
 
-Future<void> downloadAndInstallApk(String apkUrl, String destPath) async {
+/// Baixa o APK da release para [destPath], informando o progresso (0..1).
+Future<File> downloadApk(
+  String url,
+  String destPath, {
+  void Function(double? progress)? onProgress,
+}) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
+  final target = File(destPath);
+  final partial = File('$destPath.part');
   try {
-    final req = await client.getUrl(Uri.parse(apkUrl));
+    final req = await client.getUrl(Uri.parse(url));
     req.headers.set(HttpHeaders.userAgentHeader, 'YTDownloaderMobile-Updater');
     final res = await req.close();
     if (res.statusCode != 200) {
-      throw HttpException('HTTP ${res.statusCode} ao baixar APK');
+      throw UpdateError('Falha ao baixar o APK (HTTP ${res.statusCode}).');
     }
-    final file = File(destPath);
-    final sink = file.openWrite();
-    await res.pipe(sink);
-    await OpenFilex.open(file.path);
+
+    final total = res.contentLength;
+    final sink = partial.openWrite();
+    var received = 0;
+    onProgress?.call(total > 0 ? 0 : null);
+    await for (final chunk in res) {
+      sink.add(chunk);
+      received += chunk.length;
+      if (total > 0) onProgress?.call(received / total);
+    }
+    await sink.flush();
+    await sink.close();
+
+    if (await target.exists()) await target.delete();
+    return await partial.rename(destPath);
+  } on UpdateError {
+    rethrow;
+  } catch (e) {
+    throw UpdateError('Não foi possível baixar a atualização: $e');
   } finally {
     client.close();
+    if (await partial.exists()) await partial.delete();
   }
 }

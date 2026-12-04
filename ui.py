@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -89,6 +90,57 @@ THEMES: dict[str, dict[str, str]] = {
         "danger": "#FF6B6B",
     },
 }
+
+
+# Aparência do menu de tema: automático (segue o Windows), claro ou escuro.
+APPEARANCES: tuple[tuple[str, str], ...] = (
+    ("system", "Sistema"),
+    ("light", "Claro"),
+    ("dark", "Escuro"),
+)
+
+# Cores de destaque disponíveis no menu de tema.
+ACCENTS: tuple[tuple[str, str], ...] = (
+    ("Vermelho", "#E03131"),
+    ("Laranja", "#E8590C"),
+    ("Rosa", "#C2255C"),
+    ("Roxo", "#7048E8"),
+    ("Azul", "#1971C2"),
+    ("Verde", "#2F9E44"),
+)
+
+
+def _mix(color_a: str, color_b: str, ratio: float) -> QColor:
+    """Mistura color_a com color_b (0 = a, 1 = b)."""
+    a, b = QColor(color_a), QColor(color_b)
+    return QColor(
+        round(a.red() + (b.red() - a.red()) * ratio),
+        round(a.green() + (b.green() - a.green()) * ratio),
+        round(a.blue() + (b.blue() - a.blue()) * ratio),
+    )
+
+
+def system_theme_name() -> str:
+    """Tema claro/escuro configurado no sistema operacional."""
+    hints = QApplication.styleHints()
+    try:
+        return "dark" if hints.colorScheme() == Qt.ColorScheme.Dark else "light"
+    except AttributeError:  # Qt sem suporte a colorScheme
+        return "dark"
+
+
+def theme_with_accent(base: dict[str, str], accent_hex: str) -> dict[str, str]:
+    """Aplica uma cor de destaque sobre o tema base, derivando hover e tom suave."""
+    theme = dict(base)
+    accent = QColor(accent_hex)
+    if not accent.isValid():
+        return theme
+    theme["accent"] = accent.name()
+    theme["accent_hover"] = _mix(accent.name(), "#000000", 0.18).name()
+    theme["accent_soft"] = _mix(theme["surface"], accent.name(), 0.14).name()
+    luminance = (0.299 * accent.red() + 0.587 * accent.green() + 0.114 * accent.blue()) / 255
+    theme["accent_text"] = "#FFFFFF" if luminance < 0.65 else "#11161C"
+    return theme
 
 
 def build_stylesheet(t: dict[str, str]) -> str:
@@ -249,6 +301,26 @@ def build_stylesheet(t: dict[str, str]) -> str:
     }}
     QCheckBox {{
         spacing: 8px;
+    }}
+    QMenu {{
+        background-color: {t['surface']};
+        color: {t['text']};
+        border: 1px solid {t['border']};
+        border-radius: 10px;
+        padding: 6px;
+    }}
+    QMenu::item {{
+        padding: 7px 24px 7px 14px;
+        border-radius: 8px;
+    }}
+    QMenu::item:selected {{
+        background-color: {t['accent_soft']};
+        color: {t['accent']};
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background: {t['border']};
+        margin: 5px 8px;
     }}
     """
 
@@ -484,6 +556,9 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_theme(self.settings.get("theme", "dark"))
+        hints = QApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self._on_system_scheme_changed)
         self._refresh_history()
 
         if self.settings.get("auto_update_check", True) and core.GITHUB_REPO:
@@ -537,8 +612,8 @@ class MainWindow(QMainWindow):
 
         layout.addStretch()
 
-        self.theme_btn = QPushButton("Alternar tema")
-        self.theme_btn.clicked.connect(self._toggle_theme)
+        self.theme_btn = QPushButton("Tema")
+        self.theme_btn.setMenu(self._build_theme_menu())
         layout.addWidget(self.theme_btn)
 
         self.update_btn = QPushButton("Verificar atualizações")
@@ -834,16 +909,76 @@ class MainWindow(QMainWindow):
         if index == 1:
             self._refresh_history()
 
+    def _build_theme_menu(self) -> QMenu:
+        menu = QMenu(self)
+
+        appearance_menu = menu.addMenu("Aparência")
+        self._appearance_actions: dict[str, QAction] = {}
+        self._appearance_group = QActionGroup(self)
+        self._appearance_group.setExclusive(True)
+        for key, label in APPEARANCES:
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _=False, k=key: self._apply_theme(k))
+            self._appearance_group.addAction(act)
+            appearance_menu.addAction(act)
+            self._appearance_actions[key] = act
+
+        accent_menu = menu.addMenu("Cor de destaque")
+        self._accent_actions: dict[str, QAction] = {}
+        self._accent_group = QActionGroup(self)
+        self._accent_group.setExclusive(True)
+        for key, label in (("", "Padrão do tema"),) + ACCENTS:
+            act = QAction(label, self)
+            act.setCheckable(True)
+            if key:
+                act.setIcon(self._swatch_icon(key))
+            act.triggered.connect(lambda _=False, k=key: self._set_accent(k))
+            self._accent_group.addAction(act)
+            accent_menu.addAction(act)
+            self._accent_actions[key] = act
+
+        return menu
+
+    @staticmethod
+    def _swatch_icon(hex_color: str) -> QIcon:
+        pix = QPixmap(16, 16)
+        pix.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QColor(hex_color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(1, 1, 14, 14)
+        painter.end()
+        return QIcon(pix)
+
+    def _set_accent(self, hex_color: str) -> None:
+        self.settings.set("accent", hex_color)
+        self._apply_theme(self.settings.get("theme", "dark"))
+
     def _apply_theme(self, name: str) -> None:
-        theme = THEMES.get(name, THEMES["dark"])
-        self.settings.set("theme", name if name in THEMES else "dark")
+        if name not in {key for key, _ in APPEARANCES}:
+            name = "dark"
+        self.settings.set("theme", name)
+        resolved = system_theme_name() if name == "system" else name
+        accent = self.settings.get("accent", "") or ""
+        theme = theme_with_accent(THEMES[resolved], accent)
+        self._current_theme = theme
         self.setStyleSheet(build_stylesheet(theme))
-        self.theme_btn.setText("Tema: Escuro" if name == "dark" else "Tema: Claro")
+
+        label = dict(APPEARANCES)[name]
+        accent_label = next((lbl for lbl, hex_value in ACCENTS if hex_value.lower() == accent.lower()), "")
+        self.theme_btn.setText(f"Tema: {label}" + (f" • {accent_label}" if accent_label else ""))
+        self.theme_btn.setIcon(self._swatch_icon(theme["accent"]))
+        for key, act in self._appearance_actions.items():
+            act.setChecked(key == name)
+        for key, act in self._accent_actions.items():
+            act.setChecked(key.lower() == accent.lower())
         self._render_queue()
 
-    def _toggle_theme(self) -> None:
-        current = self.settings.get("theme", "dark")
-        self._apply_theme("light" if current == "dark" else "dark")
+    def _on_system_scheme_changed(self, _scheme) -> None:
+        if self.settings.get("theme", "dark") == "system":
+            self._apply_theme("system")
 
     def _on_format_changed(self) -> None:
         is_mp3 = self.btn_mp3.isChecked()
@@ -1128,7 +1263,7 @@ class MainWindow(QMainWindow):
     def _render_queue(self) -> None:
         self.queue_list.clear()
         self.queue_card.setVisible(bool(self._queue_urls))
-        theme = THEMES.get(self.settings.get("theme", "dark"), THEMES["dark"])
+        theme = getattr(self, "_current_theme", THEMES["dark"])
         for url, status in zip(self._queue_urls, self._queue_statuses):
             item = QListWidgetItem()
             row = QWidget()

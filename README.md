@@ -34,7 +34,7 @@ python main.py
 - **Cancelar** download em andamento
 - Barra de progresso com porcentagem, velocidade e tempo restante
 - Histórico em SQLite com busca, abertura do arquivo/pasta e cópia de URL
-- Temas **Claro** e **Escuro**
+- Menu **Tema** no cabeçalho: aparência **Sistema / Claro / Escuro** e 6 **cores de destaque** (Vermelho, Laranja, Rosa, Roxo, Azul, Verde), salvas nas preferências
 - **Atualizações automáticas** via GitHub Releases (verifica ao abrir o app e se auto-substitui)
 - Suporte opcional a `cookies.txt` (para vídeos restritos)
 - Modo compatibilidade (alternativa para erros de formato/HTTP 403)

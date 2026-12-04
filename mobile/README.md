@@ -62,7 +62,26 @@ Na primeira conexão, aceite o aviso "Permitir depuração USB" na tela do table
 - Cancelar download em andamento
 - Fila para baixar vários links em sequência, com status por item
 - Histórico local com busca, abrir, compartilhar e remover
-- Tema claro/escuro seguindo o sistema
+- Menu **Tema** (ícone de paleta): aparência **Sistema / Claro / Escuro** e 6 **cores de destaque**
+- **Atualização automática** via GitHub Releases (ver abaixo)
+
+## Atualização automática
+
+O app consulta `https://api.github.com/repos/Foxy556/yt-downloader/releases/latest` ao abrir
+(ícone de atualização no topo força a checagem). Se a release mais nova tiver um `.apk` anexado,
+o app mostra a versão, baixa o APK com barra de progresso e abre o instalador do Android.
+
+A tag da release precisa ser maior que a constante `appVersion` de `lib/updater.dart`
+(ex.: release `v1.2.0` atualiza um app em `1.1.0`).
+
+Para publicar uma atualização:
+
+1. Suba `version:` em `pubspec.yaml` (ex.: `1.2.0+3`) **e** `appVersion` em `lib/updater.dart`
+2. `./build_apk.sh`
+3. Crie uma release no GitHub com tag igual à versão e anexe o `app-release.apk`
+
+Na primeira vez o Android pede para permitir **instalar apps desconhecidos** para o YT Downloader;
+depois disso a atualização é só tocar em *Baixar APK* e *Instalar*.
 
 ## Onde ficam os arquivos
 

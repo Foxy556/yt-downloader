@@ -203,10 +203,6 @@ class _DownloadPageState extends State<DownloadPage> {
 
   Future<void> _runQueue() async {
     if (_busy) return;
-    if (isPlaylistUrl(url)) {
-      await _loadPlaylistToQueue(url);
-      return;
-    }
     final pending = _queue
         .where((item) =>
             item.status == QueueStatus.waiting || item.status == QueueStatus.failed)
