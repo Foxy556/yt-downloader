@@ -610,6 +610,13 @@ class UpdateDialog(QDialog):
         sub.setObjectName("MutedText")
         layout.addWidget(sub)
 
+        if info.stale:
+            stale_lbl = QLabel(
+                "Resultado da última checagem salva — o GitHub não respondeu agora."
+            )
+            stale_lbl.setObjectName("MutedText")
+            layout.addWidget(stale_lbl)
+
         if info.notes:
             notes = QPlainTextEdit(info.notes)
             notes.setReadOnly(True)
@@ -1631,8 +1638,13 @@ class MainWindow(QMainWindow):
                     "Configure GITHUB_REPO em core.py para ativar atualizações automáticas.",
                 )
             return
+        # A checagem automática reaproveita o resultado salvo por até 3 h e a
+        # manual é condicional (304 não gasta o limite do GitHub).
+        max_age = updater.CACHE_MAX_AGE_AUTO if silent else 0.0
         runnable = _TaskRunnable(
-            lambda _s: updater.check_for_update(core.GITHUB_REPO, core.APP_VERSION)
+            lambda _s: updater.check_for_update(
+                core.GITHUB_REPO, core.APP_VERSION, max_age=max_age
+            )
         )
         runnable.signals.finished.connect(
             lambda info: self._on_update_result(info, silent)

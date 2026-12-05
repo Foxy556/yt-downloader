@@ -17,14 +17,25 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 API_LATEST = "https://api.github.com/repos/{repo}/releases/latest"
 USER_AGENT = "YouTubeDownloaderPro-Updater"
 PREFERRED_ASSET_SUFFIX = ".exe"
+
+# O GitHub só aceita 60 consultas por hora sem autenticação, então a checagem
+# guarda a última resposta em disco e usa requisições condicionais:
+# - uma resposta 304 ("nada mudou") não consome o limite;
+# - checagens automáticas reaproveitam o resultado salvo por até 3 h;
+# - dois cliques seguidos não geram duas consultas;
+# - depois de um 403/429, espera uma hora antes de tentar de novo.
+CACHE_MAX_AGE_AUTO = 3 * 60 * 60
+MIN_REQUEST_GAP = 45
+RATE_LIMIT_BACKOFF = 60 * 60
 
 
 class UpdateError(Exception):
@@ -40,6 +51,8 @@ class ReleaseInfo:
     asset_url: str | None
     asset_name: str | None
     asset_size: int
+    # True quando veio do cache porque o GitHub não respondeu agora.
+    stale: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -90,16 +103,95 @@ def normalize_repo(repo: str) -> str:
     return repo.strip("/")
 
 
-def _open(url: str, timeout: float = 15.0):
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
+def _open(url: str, timeout: float = 15.0, headers: dict | None = None):
+    merged = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if headers:
+        merged.update(headers)
+    request = urllib.request.Request(url, headers=merged)
     return urllib.request.urlopen(request, timeout=timeout)
+
+
+# ---------------------------------------------------------------------------
+# Cache da última consulta (ETag + última release vista)
+# ---------------------------------------------------------------------------
+
+
+def _cache_path() -> Path:
+    """Arquivo com a última checagem, ao lado do log de atualização."""
+    return update_log_path().parent / "update_cache.json"
+
+
+def _read_cache() -> dict:
+    try:
+        data = json.loads(_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_cache(data: dict) -> None:
+    try:
+        path = _cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass  # cache é otimização: falhar aqui não impede checar
+
+
+def _release_from_cache(raw) -> ReleaseInfo | None:
+    if not isinstance(raw, dict) or not raw.get("version"):
+        return None
+    try:
+        return ReleaseInfo(
+            version=str(raw.get("version") or ""),
+            tag=str(raw.get("tag") or ""),
+            notes=str(raw.get("notes") or ""),
+            page_url=str(raw.get("page_url") or ""),
+            asset_url=raw.get("asset_url") or None,
+            asset_name=raw.get("asset_name") or None,
+            asset_size=int(raw.get("asset_size") or 0),
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def _remember(
+    cache: dict,
+    repo: str,
+    release: ReleaseInfo,
+    etag: str | None = None,
+    last_modified: str | None = None,
+    blocked_until: float = 0.0,
+) -> None:
+    stored = asdict(release)
+    stored.pop("stale", None)
+    cache[repo] = {
+        "checked_at": time.time(),
+        "etag": etag,
+        "last_modified": last_modified,
+        "release": stored,
+        "blocked_until": blocked_until,
+    }
+    _write_cache(cache)
+
+
+def _release_from_data(data: dict) -> ReleaseInfo:
+    tag = data.get("tag_name") or data.get("name") or ""
+    asset = _pick_asset(data.get("assets") or []) or {}
+
+    return ReleaseInfo(
+        version=tag.lstrip("vV"),
+        tag=tag,
+        notes=data.get("body") or "",
+        page_url=data.get("html_url") or "",
+        asset_url=asset.get("browser_download_url"),
+        asset_name=asset.get("name"),
+        asset_size=int(asset.get("size") or 0),
+    )
 
 
 def _pick_asset(assets: list[dict]) -> dict | None:
@@ -115,51 +207,114 @@ def _pick_asset(assets: list[dict]) -> dict | None:
     return candidates[0] if candidates else None
 
 
-def fetch_latest_release(repo: str, timeout: float = 15.0) -> ReleaseInfo:
+def fetch_latest_release(
+    repo: str, timeout: float = 15.0, max_age: float = 0.0
+) -> ReleaseInfo:
+    """Última release do repositório, reaproveitando o cache quando possível.
+
+    `max_age` (segundos) permite responder direto do cache sem nenhuma
+    requisição — é o que a checagem automática usa. Mesmo sem ele, a consulta é
+    condicional (If-None-Match): se nada mudou, o GitHub responde 304 e isso
+    não gasta o limite de consultas.
+    """
     repo = normalize_repo(repo)
     if not repo or "/" not in repo:
         raise UpdateError(
             'Repositório de atualizações não configurado (use "usuario/repositorio").'
         )
 
+    cache = _read_cache()
+    entry = cache.get(repo)
+    entry = entry if isinstance(entry, dict) else {}
+    cached = _release_from_cache(entry.get("release"))
+    now = time.time()
+    checked_at = float(entry.get("checked_at") or 0)
+    blocked_until = float(entry.get("blocked_until") or 0)
+    etag = entry.get("etag") or None
+    last_modified = entry.get("last_modified") or None
+
+    if cached is not None:
+        if max_age and now - checked_at < max_age:
+            return cached
+        if now - checked_at < MIN_REQUEST_GAP:
+            return cached
+
+    if blocked_until > now:
+        if cached is not None:
+            return replace(cached, stale=True)
+        minutes = max(1, int((blocked_until - now) / 60) + 1)
+        raise UpdateError(
+            f"O GitHub limitou as consultas por agora. Tente de novo em ~{minutes} min."
+        )
+
+    headers = {}
+    if etag:
+        headers["If-None-Match"] = etag
+    if last_modified:
+        headers["If-Modified-Since"] = last_modified
+
     try:
-        with _open(API_LATEST.format(repo=repo), timeout=timeout) as response:
+        with _open(API_LATEST.format(repo=repo), timeout=timeout, headers=headers) as response:
             data = json.load(response)
+            etag = response.headers.get("ETag") or etag
+            last_modified = response.headers.get("Last-Modified") or last_modified
     except urllib.error.HTTPError as e:
+        if e.code == 304 and cached is not None:
+            # Nada mudou desde a última checagem: resposta mais barata possível.
+            _remember(cache, repo, cached, etag, last_modified)
+            return cached
         if e.code == 404:
             raise UpdateError(
                 "Nenhuma release encontrada nesse repositório "
                 "(ou o repositório é privado/inexistente)."
             ) from e
         if e.code in (403, 429):
-            raise UpdateError("Limite de consultas ao GitHub atingido. Tente mais tarde.") from e
+            blocked = now + RATE_LIMIT_BACKOFF
+            if cached is not None:
+                _remember(cache, repo, cached, etag, last_modified, blocked_until=blocked)
+                return replace(cached, stale=True)
+            _write_cache({**cache, repo: {"checked_at": 0, "blocked_until": blocked}})
+            raise UpdateError(
+                "O GitHub limitou as consultas por agora. Tente de novo em ~1 hora."
+            ) from e
         raise UpdateError(f"GitHub respondeu HTTP {e.code}.") from e
     except urllib.error.URLError as e:
+        if cached is not None:
+            return replace(cached, stale=True)
         raise UpdateError(f"Sem conexão com o GitHub: {getattr(e, 'reason', e)}") from e
     except (ValueError, OSError) as e:
+        if cached is not None:
+            return replace(cached, stale=True)
         raise UpdateError("Resposta inesperada do GitHub.") from e
 
     if not isinstance(data, dict):
+        if cached is not None:
+            return replace(cached, stale=True)
         raise UpdateError("Resposta inesperada do GitHub.")
 
-    tag = data.get("tag_name") or data.get("name") or ""
-    asset = _pick_asset(data.get("assets") or []) or {}
-
-    return ReleaseInfo(
-        version=tag.lstrip("vV"),
-        tag=tag,
-        notes=data.get("body") or "",
-        page_url=data.get("html_url") or "",
-        asset_url=asset.get("browser_download_url"),
-        asset_name=asset.get("name"),
-        asset_size=int(asset.get("size") or 0),
-    )
+    release = _release_from_data(data)
+    _remember(cache, repo, release, etag, last_modified)
+    return release
 
 
-def check_for_update(repo: str, current_version: str, timeout: float = 15.0) -> ReleaseInfo | None:
-    """Retorna a release mais nova se ela for mais recente que `current_version`."""
-    release = fetch_latest_release(repo, timeout=timeout)
-    return release if is_newer(release.version, current_version) else None
+def check_for_update(
+    repo: str, current_version: str, timeout: float = 15.0, max_age: float = 0.0
+) -> ReleaseInfo | None:
+    """Retorna a release mais nova se ela for mais recente que `current_version`.
+
+    Se a informação veio do cache por falta de resposta do GitHub e nem assim há
+    novidade, avisa que a checagem não pôde ser feita (em vez de dizer que o app
+    já está atualizado).
+    """
+    release = fetch_latest_release(repo, timeout=timeout, max_age=max_age)
+    if is_newer(release.version, current_version):
+        return release
+    if release.stale:
+        raise UpdateError(
+            "Não foi possível consultar o GitHub agora (limite de consultas ou sem "
+            f"conexão). A última checagem salva encontrou a v{release.version}."
+        )
+    return None
 
 
 # ---------------------------------------------------------------------------
