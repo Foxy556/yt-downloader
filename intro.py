@@ -6,9 +6,11 @@ camadas que pousam com squash e a câmera chuta no tempo da música. Sobre tudo
 isso ficam a granulação de filme e a vinheta.
 
 Aquecido para o nosso app: a intro dura um minuto, a música "Flower In A
-Hurricane" toca em volume baixo e o drop da música (57,6 s) é o momento em que o
-sol irrompe, o horizonte acende e o app é liberado. Se a música não puder ser
-baixada/tocada, o app abre normalmente.
+Hurricane" entra no minuto 0:30 dela (não do começo) e o fim da intro (57,6 s) é
+o momento em que o sol irrompe, o horizonte acende e o app é liberado. A partir
+dali a música não para: só desce para o volume de fundo e segue tocando enquanto
+o app é usado, até o fim da faixa. Se a música não puder ser baixada/tocada, o
+app abre normalmente.
 """
 
 from __future__ import annotations
@@ -70,8 +72,12 @@ INTRO_BURST_MS = 2_400
 # O drop começa no fim do minuto, para a animação terminar junto com a intro.
 INTRO_DROP_MS = INTRO_TOTAL_MS - INTRO_BURST_MS
 
-# Volume da música durante a introdução.
+# A música entra já no minuto 0:30 e segue depois que o app abre.
+INTRO_AUDIO_START_MS = 30_000
+
+# Volume da música durante a introdução e depois, de fundo, usando o app.
 INTRO_VOLUME = 0.32
+BACKGROUND_VOLUME = 0.10
 
 _SKIP_AFTER_MS = 1200
 _FALLBACK_MS = 45_000
@@ -263,6 +269,7 @@ class IntroWindow(QWidget):
         self._output = None
         self._loader: _AudioLoader | None = None
         self._fade: QPropertyAnimation | None = None
+        self._duck: QPropertyAnimation | None = None
         self._drop_timer: QTimer | None = None
 
         self._t0 = time.monotonic()
@@ -341,12 +348,16 @@ class IntroWindow(QWidget):
             self._player.playbackStateChanged.connect(self._on_playback_state)
             self._player.setSource(QUrl.fromLocalFile(path))
             self._player.play()
+            # A intro começa no minuto 0:30 da música, não no começo dela.
+            self._player.setPosition(INTRO_AUDIO_START_MS)
         except Exception:  # QtMultimedia ausente, formato não suportado…
             self._release()
 
     def _on_playback_state(self, state) -> None:
         # A contagem para o drop começa quando a música realmente toca.
         if state == _MediaPlayer.PlaybackState.PlayingState and self._drop_timer is None:
+            if self._player is not None and self._player.position() < INTRO_AUDIO_START_MS:
+                self._player.setPosition(INTRO_AUDIO_START_MS)
             self._drop_timer = QTimer(self)
             self._drop_timer.setSingleShot(True)
             self._drop_timer.timeout.connect(self._trigger_drop)
@@ -363,13 +374,33 @@ class IntroWindow(QWidget):
         if self._output is not None:
             self._output.setVolume(max(0.0, min(1.0, volume)))
 
-    def _stop_audio(self) -> None:
-        if self._player is not None:
-            try:
-                self._player.stop()
-            except Exception:
-                pass
-        self._apply_volume(0.0)
+    def _duck_music(self) -> None:
+        """Baixa a música para o volume de fundo sem cortá-la."""
+        if self._player is None:
+            return
+        if self._output is None:
+            return
+        try:
+            self._duck = QPropertyAnimation(self._output, b"volume", self)
+            self._duck.setDuration(700)
+            self._duck.setStartValue(float(self._output.volume()))
+            self._duck.setEndValue(BACKGROUND_VOLUME)
+            self._duck.setEasingCurve(QEasingCurve.Type.InOutSine)
+            self._duck.start()
+        except Exception:
+            self._apply_volume(BACKGROUND_VOLUME)
+
+    def _hand_music_to_app(self) -> None:
+        """A música continua tocando depois que esta janela fecha."""
+        app = QApplication.instance()
+        if app is None:
+            return
+        for obj in (self._player, self._output):
+            if obj is not None:
+                try:
+                    obj.setParent(app)
+                except Exception:
+                    pass
 
     # --------------------------------------------------------------- animação
 
@@ -385,8 +416,8 @@ class IntroWindow(QWidget):
         if self._dropped and self._burst_start is not None:
             elapsed = (time.monotonic() - self._burst_start) * 1000
             self._burst = min(1.0, elapsed / _BURST_MS)
-            # A música vai sumindo enquanto o sol irrompe.
-            self._apply_volume(INTRO_VOLUME * (1 - self._burst))
+            # A música desce até o volume de fundo enquanto o sol irrompe.
+            self._apply_volume(_mix(INTRO_VOLUME, BACKGROUND_VOLUME, self._burst))
             if self._burst >= 1.0 and not self._released:
                 self._release()
         self.update()
@@ -405,7 +436,9 @@ class IntroWindow(QWidget):
         self._anim.stop()
         if self._drop_timer is not None:
             self._drop_timer.stop()
-        self._stop_audio()
+        # Nada de cortar: a música só abaixa e segue no app.
+        self._duck_music()
+        self._hand_music_to_app()
         self.skip_btn.hide()
 
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
