@@ -1,7 +1,7 @@
 name: yt_downloader_mobile
 description: "Baixador de vídeos e áudio do YouTube para Android (celular/tablet)."
 publish_to: 'none'
-version: 1.5.0+6
+version: 1.6.0+7
 
 environment:
   sdk: ^3.14.0

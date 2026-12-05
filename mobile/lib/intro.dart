@@ -12,8 +12,9 @@ import 'models.dart';
 const introVideoId = 'JWxoRY7AFSw';
 const introSongTitle = 'Flower In A Hurricane';
 
-/// Primeiro drop da música: aqui a animação aparece e o app é liberado.
-const introDropAt = Duration(seconds: 33);
+/// Um minuto de introdução: o drop anima no fim (60 s menos os 2,4 s da
+/// animação) e o app é liberado ao completar o minuto.
+const introDropAt = Duration(milliseconds: 57600);
 
 /// Volume da música durante a introdução.
 const introVolume = 0.32;
@@ -21,8 +22,8 @@ const introVolume = 0.32;
 /// Quantos segundos o aviso de "Pular" demora para aparecer.
 const _skipAfter = Duration(milliseconds: 1200);
 
-/// Introdução animada: toca a música em volume baixo, dispara uma animação
-/// curta no drop e só então mostra o app.
+/// Introdução animada: toca a música em volume baixo por um minuto, dispara a
+/// animação do drop no fim e só então mostra o app.
 class IntroGate extends StatefulWidget {
   const IntroGate({super.key, required this.child});
 

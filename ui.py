@@ -14,8 +14,17 @@ import traceback
 import urllib.request
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QObject, QPointF, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QFont,
+    QIcon,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -47,6 +56,7 @@ from PySide6.QtWidgets import (
 
 import core
 import updater
+from intro import IntroWindow
 
 # ---------------------------------------------------------------------------
 # Temas (Claro / Escuro) alinhados ao app mobile (#E03131)
@@ -172,13 +182,42 @@ def build_stylesheet(t: dict[str, str]) -> str:
     QFrame#SectionCard {{
         background-color: {t['surface']};
         border: 1px solid {t['border']};
-        border-radius: 14px;
+        border-radius: 16px;
     }}
     QLabel#CardTitle {{
         color: {t['muted']};
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 1.3px;
+    }}
+    QLabel#PageTitle {{
+        color: {t['text']};
+        font-size: 21px;
+        font-weight: 700;
+    }}
+    QLabel#PageSubtitle {{
+        color: {t['muted']};
+        font-size: 12px;
+    }}
+    QLabel#VersionChip {{
+        background-color: {t['accent_soft']};
+        color: {t['accent']};
+        border-radius: 9px;
+        padding: 3px 9px;
         font-size: 11px;
         font-weight: 700;
-        letter-spacing: 0.8px;
+    }}
+    QLabel#StatusPill {{
+        background-color: {t['surface_alt']};
+        border: 1px solid {t['border']};
+        border-radius: 11px;
+        padding: 8px 10px;
+        color: {t['muted']};
+        font-size: 11px;
+    }}
+    QFrame#Divider {{
+        background-color: {t['border']};
+        border: none;
     }}
     QLabel#MutedText {{
         color: {t['muted']};
@@ -189,8 +228,20 @@ def build_stylesheet(t: dict[str, str]) -> str:
         color: {t['text']};
         border: 1px solid {t['border']};
         border-radius: 10px;
-        padding: 8px 12px;
+        padding: 9px 12px;
         min-height: 20px;
+        selection-background-color: {t['accent']};
+        selection-color: {t['accent_text']};
+    }}
+    QComboBox QAbstractItemView {{
+        background-color: {t['surface']};
+        color: {t['text']};
+        border: 1px solid {t['border']};
+        border-radius: 10px;
+        padding: 4px;
+        selection-background-color: {t['accent_soft']};
+        selection-color: {t['accent']};
+        outline: none;
     }}
     QLineEdit:focus, QComboBox:focus {{
         border: 1.5px solid {t['accent']};
@@ -204,11 +255,15 @@ def build_stylesheet(t: dict[str, str]) -> str:
         color: {t['text']};
         border: 1px solid {t['border']};
         border-radius: 10px;
-        padding: 8px 14px;
+        padding: 9px 16px;
         font-weight: 600;
     }}
     QPushButton:hover {{
         background-color: {t['border']};
+        border-color: {t['muted']};
+    }}
+    QPushButton:pressed {{
+        background-color: {t['surface_alt']};
     }}
     QPushButton:disabled {{
         opacity: 0.5;
@@ -235,10 +290,11 @@ def build_stylesheet(t: dict[str, str]) -> str:
     QPushButton#NavBtn {{
         background-color: transparent;
         border: none;
-        border-radius: 10px;
-        padding: 10px 14px;
+        border-radius: 12px;
+        padding: 11px 14px;
         text-align: left;
         font-weight: 600;
+        font-size: 13px;
         color: {t['muted']};
     }}
     QPushButton#NavBtn:hover {{
@@ -248,6 +304,7 @@ def build_stylesheet(t: dict[str, str]) -> str:
     QPushButton#NavBtn[active="true"] {{
         background-color: {t['accent_soft']};
         color: {t['accent']};
+        font-weight: 700;
     }}
     QPushButton#SegBtn {{
         background-color: {t['surface_alt']};
@@ -275,11 +332,25 @@ def build_stylesheet(t: dict[str, str]) -> str:
     QListWidget, QTableWidget {{
         background-color: {t['surface']};
         border: 1px solid {t['border']};
-        border-radius: 10px;
+        border-radius: 12px;
         outline: none;
+        gridline-color: {t['border']};
     }}
     QTableWidget::item {{
-        padding: 6px 8px;
+        padding: 7px 10px;
+        border: none;
+    }}
+    QTableWidget::item:selected {{
+        background-color: {t['accent_soft']};
+        color: {t['text']};
+    }}
+    QListWidget::item {{
+        padding: 2px 0px;
+        border-radius: 8px;
+    }}
+    QListWidget::item:selected {{
+        background-color: {t['accent_soft']};
+        color: {t['text']};
     }}
     QHeaderView::section {{
         background-color: {t['surface_alt']};
@@ -321,6 +392,45 @@ def build_stylesheet(t: dict[str, str]) -> str:
         height: 1px;
         background: {t['border']};
         margin: 5px 8px;
+    }}
+    QScrollBar:vertical {{
+        background: transparent;
+        width: 10px;
+        margin: 4px 2px;
+    }}
+    QScrollBar::handle:vertical {{
+        background: {t['border']};
+        border-radius: 4px;
+        min-height: 40px;
+    }}
+    QScrollBar::handle:vertical:hover {{
+        background: {t['muted']};
+    }}
+    QScrollBar:horizontal {{
+        background: transparent;
+        height: 10px;
+        margin: 2px 4px;
+    }}
+    QScrollBar::handle:horizontal {{
+        background: {t['border']};
+        border-radius: 4px;
+        min-width: 40px;
+    }}
+    QScrollBar::handle:horizontal:hover {{
+        background: {t['muted']};
+    }}
+    QScrollBar::add-line, QScrollBar::sub-line {{
+        width: 0px;
+        height: 0px;
+        border: none;
+        background: transparent;
+    }}
+    QScrollBar::add-page, QScrollBar::sub-page {{
+        background: transparent;
+    }}
+    QPlainTextEdit#LogBox {{
+        selection-background-color: {t['accent']};
+        selection-color: {t['accent_text']};
     }}
     """
 
@@ -364,8 +474,8 @@ class SectionCard(QFrame):
         super().__init__(parent)
         self.setObjectName("SectionCard")
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 16)
-        root.setSpacing(10)
+        root.setContentsMargins(18, 15, 18, 18)
+        root.setSpacing(12)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
@@ -379,8 +489,51 @@ class SectionCard(QFrame):
 
         self.body = QVBoxLayout()
         self.body.setContentsMargins(0, 0, 0, 0)
-        self.body.setSpacing(10)
+        self.body.setSpacing(12)
         root.addLayout(self.body)
+
+
+class ComboBox(QComboBox):
+    """ComboBox com seta desenhada à mão (o QSS remove a seta nativa)."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._chevron = QColor("#8B95A3")
+
+    def set_chevron_color(self, color: str) -> None:
+        self._chevron = QColor(color)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(self._chevron, 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        x = self.width() - 16
+        y = self.height() / 2 - 2
+        painter.drawLine(QPointF(x - 4, y), QPointF(x, y + 4))
+        painter.drawLine(QPointF(x, y + 4), QPointF(x + 4, y))
+        painter.end()
+
+
+def page_heading(title: str, subtitle: str) -> QWidget:
+    """Título grande e subtítulo de uma página."""
+    box = QWidget()
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(0, 0, 0, 2)
+    layout.setSpacing(2)
+
+    title_lbl = QLabel(title)
+    title_lbl.setObjectName("PageTitle")
+    layout.addWidget(title_lbl)
+
+    sub_lbl = QLabel(subtitle)
+    sub_lbl.setObjectName("PageSubtitle")
+    sub_lbl.setWordWrap(True)
+    layout.addWidget(sub_lbl)
+    return box
 
 
 def make_app_icon(accent_hex: str = "#E03131") -> QIcon:
@@ -484,11 +637,36 @@ class UpdateDialog(QDialog):
         btns.addWidget(self.install_btn)
         layout.addLayout(btns)
 
+    @staticmethod
+    def _can_write_beside_app() -> bool:
+        """A troca do .exe precisa de permissão de escrita na pasta do app."""
+        probe = Path(sys.executable).parent / ".write_test"
+        try:
+            probe.write_bytes(b"1")
+            probe.unlink()
+            return True
+        except OSError:
+            return False
+
     def _start_update(self) -> None:
         if not getattr(sys, "frozen", False) or not self.info.asset_url:
             if self.info.page_url:
                 core.open_path(self.info.page_url)
             self.accept()
+            return
+
+        if not self._can_write_beside_app():
+            self.status_lbl.setText("Sem permissão de escrita na pasta do aplicativo.")
+            QMessageBox.warning(
+                self,
+                "Atualização",
+                "Não é possível substituir o executável: a pasta "
+                f"\n{Path(sys.executable).parent}\n\nnão permite escrita.\n\n"
+                "Mova o app para outra pasta (Documentos, Área de Trabalho…) "
+                "ou baixe a nova versão manualmente.",
+            )
+            if self.info.page_url:
+                core.open_path(self.info.page_url)
             return
 
         self.install_btn.setEnabled(False)
@@ -511,6 +689,8 @@ class UpdateDialog(QDialog):
         runnable.signals.progress.connect(self._on_progress)
         runnable.signals.finished.connect(self._on_downloaded)
         runnable.signals.error.connect(self._on_error)
+        # Referência viva: sem isso o Qt pode descartar o trabalho antes de rodar.
+        self._runnable = runnable
         QThreadPool.globalInstance().start(runnable)
 
     def _on_progress(self, pct: float, text: str) -> None:
@@ -520,10 +700,17 @@ class UpdateDialog(QDialog):
     def _on_downloaded(self, path: Path) -> None:
         try:
             updater.apply_update_windows(path, sys.executable)
-            self.accept()
-            QApplication.quit()
         except Exception as exc:
             self._on_error(exc)
+            return
+
+        self.progress_bar.setValue(100)
+        self.status_lbl.setText("Atualização pronta! Reiniciando o app…")
+        QTimer.singleShot(900, self._finish_update)
+
+    def _finish_update(self) -> None:
+        self.accept()
+        QApplication.quit()
 
     def _on_error(self, exc: object) -> None:
         self.install_btn.setEnabled(True)
@@ -548,6 +735,7 @@ class MainWindow(QMainWindow):
         self._queue_urls: list[str] = []
         self._queue_statuses: list[str] = []
         self._history_records: list[dict] = []
+        self._combos: list[ComboBox] = []
 
         self.setWindowTitle(f"{core.APP_NAME}  v{core.APP_VERSION}")
         self.setMinimumSize(980, 660)
@@ -591,24 +779,33 @@ class MainWindow(QMainWindow):
     def _build_header(self) -> QWidget:
         bar = QFrame()
         bar.setObjectName("HeaderBar")
+        bar.setFixedHeight(70)
         layout = QHBoxLayout(bar)
-        layout.setContentsMargins(20, 12, 20, 12)
+        layout.setContentsMargins(22, 12, 20, 12)
         layout.setSpacing(12)
 
         icon_lbl = QLabel()
-        icon_lbl.setPixmap(make_app_icon().pixmap(28, 28))
+        icon_lbl.setPixmap(make_app_icon().pixmap(34, 34))
         layout.addWidget(icon_lbl)
 
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(1)
         title_lbl = QLabel(core.APP_NAME)
         font = QFont()
-        font.setPointSize(13)
+        font.setPointSize(11)
         font.setBold(True)
         title_lbl.setFont(font)
-        layout.addWidget(title_lbl)
+        title_col.addWidget(title_lbl)
+        subtitle_lbl = QLabel("Vídeos, áudios e playlists do YouTube")
+        subtitle_lbl.setObjectName("PageSubtitle")
+        title_col.addWidget(subtitle_lbl)
+        layout.addLayout(title_col)
 
         ver_lbl = QLabel(f"v{core.APP_VERSION}")
-        ver_lbl.setObjectName("MutedText")
-        layout.addWidget(ver_lbl)
+        ver_lbl.setObjectName("VersionChip")
+        ver_lbl.setFixedHeight(24)
+        layout.addWidget(ver_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         layout.addStretch()
 
@@ -625,10 +822,15 @@ class MainWindow(QMainWindow):
     def _build_nav_rail(self) -> QWidget:
         rail = QFrame()
         rail.setObjectName("NavRail")
-        rail.setFixedWidth(180)
+        rail.setFixedWidth(198)
         layout = QVBoxLayout(rail)
-        layout.setContentsMargins(12, 16, 12, 16)
+        layout.setContentsMargins(14, 18, 14, 16)
         layout.setSpacing(6)
+
+        caption = QLabel("NAVEGAÇÃO")
+        caption.setObjectName("CardTitle")
+        layout.addWidget(caption)
+        layout.addSpacing(6)
 
         self.nav_buttons: list[QPushButton] = []
         for idx, label in enumerate(("Baixar", "Histórico", "Log")):
@@ -641,8 +843,14 @@ class MainWindow(QMainWindow):
 
         layout.addStretch()
 
+        divider = QFrame()
+        divider.setObjectName("Divider")
+        divider.setFixedHeight(1)
+        layout.addWidget(divider)
+        layout.addSpacing(8)
+
         self.status_summary = QLabel("Pronto")
-        self.status_summary.setObjectName("MutedText")
+        self.status_summary.setObjectName("StatusPill")
         self.status_summary.setWordWrap(True)
         layout.addWidget(self.status_summary)
         return rail
@@ -652,8 +860,15 @@ class MainWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(24, 20, 24, 28)
-        layout.setSpacing(14)
+        layout.setContentsMargins(26, 22, 26, 26)
+        layout.setSpacing(16)
+
+        layout.addWidget(
+            page_heading(
+                "Baixar",
+                "Cole um link de vídeo ou de playlist e escolha o formato.",
+            )
+        )
 
         # 1. Link do vídeo
         url_card = SectionCard("Link do vídeo")
@@ -684,9 +899,8 @@ class MainWindow(QMainWindow):
         info_row = QHBoxLayout()
         info_row.setSpacing(14)
         self.thumb_lbl = QLabel()
-        self.thumb_lbl.setFixedSize(160, 90)
+        self.thumb_lbl.setFixedSize(168, 94)
         self.thumb_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.thumb_lbl.setStyleSheet("border-radius: 10px; background-color: #1E242C;")
         info_row.addWidget(self.thumb_lbl)
 
         info_col = QVBoxLayout()
@@ -737,7 +951,8 @@ class MainWindow(QMainWindow):
         combo_row = QHBoxLayout()
         self.quality_lbl = QLabel("Qualidade:")
         combo_row.addWidget(self.quality_lbl)
-        self.quality_combo = QComboBox()
+        self.quality_combo = ComboBox()
+        self._combos.append(self.quality_combo)
         self.quality_combo.addItems(core.QUALITIES)
         self.quality_combo.setCurrentText(self.settings.get("quality", "best"))
         self.quality_combo.currentTextChanged.connect(
@@ -747,7 +962,8 @@ class MainWindow(QMainWindow):
 
         self.bitrate_lbl = QLabel("Bitrate (kbps):")
         combo_row.addWidget(self.bitrate_lbl)
-        self.bitrate_combo = QComboBox()
+        self.bitrate_combo = ComboBox()
+        self._combos.append(self.bitrate_combo)
         self.bitrate_combo.addItems(core.BITRATES)
         self.bitrate_combo.setCurrentText(self.settings.get("mp3_bitrate", "192"))
         self.bitrate_combo.currentTextChanged.connect(
@@ -840,8 +1056,12 @@ class MainWindow(QMainWindow):
     def _build_history_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(12)
+        layout.setContentsMargins(26, 22, 26, 22)
+        layout.setSpacing(14)
+
+        layout.addWidget(
+            page_heading("Histórico", "Tudo o que você já baixou fica registrado aqui.")
+        )
 
         top = QHBoxLayout()
         self.history_search = QLineEdit()
@@ -856,7 +1076,16 @@ class MainWindow(QMainWindow):
 
         self.history_table = QTableWidget(0, 4)
         self.history_table.setHorizontalHeaderLabels(["Título", "Canal", "Duração", "Data"])
-        self.history_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header = self.history_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.history_table.verticalHeader().setVisible(False)
+        self.history_table.verticalHeader().setDefaultSectionSize(42)
+        self.history_table.setShowGrid(False)
+        self.history_table.setAlternatingRowColors(False)
         self.history_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.history_table.doubleClicked.connect(self._open_history_file)
@@ -879,8 +1108,12 @@ class MainWindow(QMainWindow):
     def _build_log_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(10)
+        layout.setContentsMargins(26, 22, 26, 22)
+        layout.setSpacing(12)
+
+        layout.addWidget(
+            page_heading("Log", "Detalhes técnicos de cada download, em tempo real.")
+        )
 
         top = QHBoxLayout()
         lbl = QLabel("REGISTRO DE EXECUÇÃO")
@@ -965,6 +1198,12 @@ class MainWindow(QMainWindow):
         theme = theme_with_accent(THEMES[resolved], accent)
         self._current_theme = theme
         self.setStyleSheet(build_stylesheet(theme))
+        self.thumb_lbl.setStyleSheet(
+            f"border-radius: 12px; background-color: {theme['surface_alt']};"
+            f" border: 1px solid {theme['border']};"
+        )
+        for combo in self._combos:
+            combo.set_chevron_color(theme["muted"])
 
         label = dict(APPEARANCES)[name]
         accent_label = next((lbl for lbl, hex_value in ACCENTS if hex_value.lower() == accent.lower()), "")
@@ -1412,6 +1651,27 @@ class MainWindow(QMainWindow):
 
 def run_app() -> None:
     app = QApplication.instance() or QApplication(sys.argv)
-    win = MainWindow()
-    win.show()
+    settings = core.Settings()
+    accent = settings.get("accent", "") or THEMES["dark"]["accent"]
+    holder: dict[str, object] = {}
+
+    def show_main() -> None:
+        win = MainWindow()
+        holder["win"] = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
+    # Introdução animada com a música; se algo falhar, abre direto o app.
+    try:
+        intro = IntroWindow(accent=accent)
+    except Exception:
+        show_main()
+    else:
+        holder["intro"] = intro
+        intro.finished.connect(show_main)
+        intro.show()
+        intro.raise_()
+        intro.activateWindow()
+
     sys.exit(app.exec())

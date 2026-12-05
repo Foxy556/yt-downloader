@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -206,11 +207,28 @@ def download_file(
     return dest_path
 
 
+def update_log_path() -> Path:
+    """Onde o script de atualização registra o que aconteceu."""
+    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    return Path(base) / "YouTubeDownloaderPro" / "update.log"
+
+
+def _looks_like_exe(path: Path) -> bool:
+    """Confere a assinatura MZ para nunca trocar o app por uma página de erro."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(2) == b"MZ"
+    except OSError:
+        return False
+
+
 def apply_update_windows(new_exe, current_exe) -> Path:
     """Substitui o .exe em execução e reinicia o app.
 
     O Windows não deixa sobrescrever um .exe aberto, então um script .bat
-    espera este processo terminar, troca o arquivo e abre a nova versão.
+    espera este processo terminar, troca o arquivo (com novas tentativas) e
+    abre a nova versão. O novo .exe é copiado para a pasta do app antes da
+    troca, para que a substituição seja um rename no mesmo disco.
     """
     if not sys.platform.startswith("win"):
         raise UpdateError("A atualização automática só é suportada no Windows.")
@@ -219,19 +237,54 @@ def apply_update_windows(new_exe, current_exe) -> Path:
     current_exe = Path(current_exe)
     if not new_exe.is_file():
         raise UpdateError("O arquivo baixado da atualização não foi encontrado.")
+    if not _looks_like_exe(new_exe):
+        raise UpdateError("O arquivo baixado não é um executável válido (.exe).")
+    if new_exe.stat().st_size < 100_000:
+        raise UpdateError("O download da atualização veio incompleto. Tente novamente.")
+
+    # Copia para a pasta do app: move no mesmo disco raramente falha.
+    staged = current_exe.parent / f"{current_exe.stem}.update.exe"
+    try:
+        shutil.copy2(new_exe, staged)
+    except OSError as exc:
+        raise UpdateError(
+            "Não foi possível gravar na pasta do aplicativo "
+            f"({exc}). Mova o app para uma pasta com permissão de escrita."
+        ) from exc
 
     pid = os.getpid()
+    log_path = update_log_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
     script = (
         "@echo off\r\n"
         "setlocal\r\n"
+        f'set "LOG={log_path}"\r\n'
+        f'set "NEW={staged}"\r\n'
+        f'set "CUR={current_exe}"\r\n'
+        '>>"%LOG%" echo [%DATE% %TIME%] esperando o app fechar\r\n'
         ":wait\r\n"
         f'tasklist /FI "PID eq {pid}" /NH 2>nul | findstr /C:"{pid}" >nul\r\n'
         "if not errorlevel 1 (\r\n"
         "  ping -n 2 127.0.0.1 >nul\r\n"
         "  goto wait\r\n"
         ")\r\n"
-        f'move /y "{new_exe}" "{current_exe}" >nul\r\n'
-        f'start "" "{current_exe}"\r\n'
+        "set /a tries=0\r\n"
+        ":retry\r\n"
+        'move /y "%NEW%" "%CUR%" >>"%LOG%" 2>&1\r\n'
+        "if not errorlevel 1 goto done\r\n"
+        "set /a tries+=1\r\n"
+        "if %tries% GEQ 20 goto failed\r\n"
+        "ping -n 2 127.0.0.1 >nul\r\n"
+        "goto retry\r\n"
+        ":done\r\n"
+        '>>"%LOG%" echo [%DATE% %TIME%] atualizado; abrindo a nova versao\r\n'
+        'start "" "%CUR%"\r\n'
+        "goto cleanup\r\n"
+        ":failed\r\n"
+        '>>"%LOG%" echo [%DATE% %TIME%] ERRO: nao foi possivel substituir o exe\r\n'
+        'start "" "%CUR%"\r\n'
+        ":cleanup\r\n"
         'del "%~f0"\r\n'
     )
 
@@ -242,10 +295,19 @@ def apply_update_windows(new_exe, current_exe) -> Path:
         encoding = "utf-8"
 
     bat_path = Path(tempfile.gettempdir()) / f"ytdl_update_{pid}.bat"
-    bat_path.write_text(script, encoding=encoding)
+    # Em bytes: write_text converteria cada \n em \r\n de novo e o .bat ficaria
+    # com \r\r\n (os rótulos e o goto quebram e nada é substituído).
+    bat_path.write_bytes(script.encode(encoding))
 
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
-        subprocess, "DETACHED_PROCESS", 0
+    # CREATE_NO_WINDOW (sem DETACHED_PROCESS): o script precisa sobreviver ao
+    # fechamento do app — com DETACHED_PROCESS ele morre junto e nada é trocado.
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.Popen(
+        ["cmd", "/c", str(bat_path)],
+        creationflags=flags,
+        close_fds=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
-    subprocess.Popen(["cmd", "/c", str(bat_path)], creationflags=flags, close_fds=True)
     return bat_path
