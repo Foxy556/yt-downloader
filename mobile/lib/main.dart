@@ -72,7 +72,7 @@ class _HomeShellState extends State<HomeShell> {
       return;
     }
     try {
-      final info = await checkForMobileUpdate();
+      final info = await checkForMobileUpdate(force: !silent);
       if (!mounted) return;
       if (info == null) {
         if (!silent) _toast('Você já está na versão mais recente (v$appVersion).');
