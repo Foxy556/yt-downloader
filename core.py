@@ -33,7 +33,7 @@ from yt_dlp.utils import sanitize_filename
 
 APP_NAME = "YouTube Downloader Pro"
 APP_ID = "YouTubeDownloaderPro"
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 
 # Repositório usado para buscar atualizações (formato "usuario/repositorio").
 # Deixe vazio para desativar a verificação automática.
@@ -383,22 +383,45 @@ def base_ydl_opts(cookies_file: str = "", compat_mode: bool = True) -> dict:
             "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
         },
     }
+    opts["js_runtimes"] = {"node": {}}
     if cookies_file:
         opts["cookiefile"] = cookies_file
     if compat_mode:
-        opts["extractor_args"] = {"youtube": {"player_client": ["tv", "web_safari"]}}
+        clients = ["web_embedded", "tv", "web_safari"]
+    else:
+        clients = ["web_embedded", "default"]
+    opts["extractor_args"] = {"youtube": {"player_client": clients}}
     return opts
 
 
-def _video_format(quality: str) -> str:
+def _video_format(quality: str, format_sort: list[str] | None = None):
+    """Seletor de formato do yt-dlp. O lado menor da resolução define a qualidade.
+
+    Em vídeos verticais (Shorts), o lado menor é a largura;
+    em vídeos horizontais, é a altura.
+    """
     if quality in {"1080p", "720p", "480p", "360p"}:
-        height = int(quality.replace("p", ""))
-        return (
-            f"best[height<={height}][ext=mp4]/"
-            f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/"
-            f"bestvideo[height<={height}]+bestaudio/"
-            f"best[height<={height}]/best"
-        )
+        limit = int(quality.replace("p", ""))
+
+        def selector(ctx):
+            formats = ctx.get("formats") or []
+            vertical = any(
+                f.get("width") and f.get("height") and f["width"] < f["height"]
+                for f in formats
+            )
+            side = "width" if vertical else "height"
+            spec = (
+                f"best[{side}<={limit}][ext=mp4]/"
+                f"bestvideo[{side}<={limit}][ext=mp4]+bestaudio[ext=m4a]/"
+                f"bestvideo[{side}<={limit}]+bestaudio/"
+                f"best[{side}<={limit}]/best"
+            )
+            helper = YoutubeDL(
+                {"quiet": True, "format_sort": format_sort or []}, auto_init=False
+            )
+            return helper.build_format_selector(spec)(ctx)
+
+        return selector
     if quality == "worst":
         return "worst"
     return "bv*+ba/b"
@@ -523,7 +546,7 @@ def download_one(
             }
         ]
     else:
-        ydl_opts["format"] = _video_format(quality)
+        ydl_opts["format"] = _video_format(quality, ydl_opts.get("format_sort"))
         ydl_opts["merge_output_format"] = "mp4"
 
     on_log(f"URL: {url}")
